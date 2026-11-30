@@ -125,7 +125,7 @@ Work on a branch, keep pull requests small and focused, and make sure `npm run l
 | `/dashboard/profile` | Everyone | My profile, my data |
 | `/dashboard/announcements` | Approved members | Announcements from the church office. Admins post, edit and remove; the latest three also show on the overview |
 | `/dashboard/ministries`, `/dashboard/ministries/:id` | Approved members | Ministries (Youth, Children, Women...) with programs, events, contacts and photos. Admins add, edit, delete and manage members |
-| `/dashboard/library` | Approved members | Study documents (PDFs). Opened through the API with the sign-in token, so they cannot be reached without signing in |
+| `/dashboard/library` | Approved members | Study documents (PDFs). Opened through the API with the sign-in token, so they cannot be reached without signing in. A book opens as a two-page spread with a page-curl turn (one page at a time on a phone); Next/Previous buttons, arrow keys and swiping all turn pages, and "Open as a plain PDF" is there for zoom and printing |
 | `/dashboard/hymnal` | Approved members | The hymnal in five books (SDA Hymnal in English; Christ In Song in Kiswahili, Dholuo, Ekegusii and Kikuyu). Search by number, title or words; a Favourites tab. What is shown comes from the page address (`?language=`, `?search=`, `?favourites=true`) |
 | `/dashboard/hymnal/:id` | Approved members | One hymn: numbered verses, the refrain set apart, text size, save as favourite, previous and next |
 | `/dashboard/leaders` | Approved members | Who is serving: each position with its current holders and when the term ends (names only, no phone numbers or emails) |
@@ -143,6 +143,12 @@ The dashboard and the sign-in pages (sign in, join, forgot and choose password) 
 - Write each screen's buttons, fields and so on directly in its `return`, with handlers at the top (no shared `ui/` folder, no helper components). Things that worked show a toast (`useToast()`); errors stay next to the form (`FormError`).
 
 ## Changelog
+
+### 2026-11-30: Books turn like real books
+
+- Library documents now open in a page-flip reader (`page-flip`, with `pdfjs-dist` drawing the PDF pages) instead of a plain PDF frame. Pages are drawn only near the one being read, so the 172-page quarterly opens as fast as the 32-page one, and both libraries load only when a book is opened (about 5 kB added to the main bundle).
+- Closing a book releases the PDF and the page canvases. People whose device asks for reduced motion get an instant page change.
+- Needs `npm install` after pulling.
 
 ### 2026-11-27: Ready to host
 
