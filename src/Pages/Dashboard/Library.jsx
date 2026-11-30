@@ -1,16 +1,21 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useRef } from "react";
 import { useLoaderData } from "react-router";
-import { BookOpenText, FileText, LoaderCircle, X, Search, CircleAlert } from "lucide-react";
+import { BookOpenText, FileText, LoaderCircle, X, Search, CircleAlert, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import { getDocumentFileUrl } from "../../Api";
 import { errorMessage } from "../../Api/client";
 import { formatDate } from "./ministryHelpers";
 
 // The church's study materials (PDFs), for every approved member.
+// A book opens as a two-page spread whose pages curl as they turn (page-flip), with each
+// PDF page drawn by pdf.js. Both libraries load only when a book is opened.
 export default function Library() {
   const { documents } = useLoaderData();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [open, setOpen] = useState(null); // { doc, url, error }
+  const [reader, setReader] = useState({ status: "loading", page: 0, total: 0, error: "" });
+  const bookRef = useRef(null); // the box the pages are built inside
+  const flipRef = useRef(null); // the page-flip book, so the buttons and arrow keys can turn pages
 
   const categories = useMemo(
     () => [...new Set(documents.map((d) => d.category?.name).filter(Boolean))].sort(),
@@ -43,6 +48,8 @@ export default function Library() {
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event) => {
+      if (event.key === "ArrowRight") flipRef.current?.flipNext("bottom");
+      if (event.key === "ArrowLeft") flipRef.current?.flipPrev("bottom");
       if (event.key !== "Escape") return;
       if (open.url) URL.revokeObjectURL(open.url);
       setOpen(null);
@@ -54,6 +61,116 @@ export default function Library() {
       document.body.style.overflow = "";
     };
   }, [open]);
+
+  // Build the book once the PDF has arrived: one page-flip page per PDF page, drawn only
+  // when it is near the page being read, so a 170-page book opens fast and stays light.
+  useEffect(() => {
+    if (!open?.url || !bookRef.current) return undefined;
+    const box = bookRef.current;
+    let cancelled = false;
+    let pdf = null;
+    let loading = null; // pdf.js's loading task: it is what gets shut down when the book closes
+    const drawn = new Set();
+    const pageBoxes = [];
+    setReader({ status: "loading", page: 0, total: 0, error: "" });
+
+    const drawPage = async (index) => {
+      if (drawn.has(index) || index < 0 || index >= pageBoxes.length) return;
+      drawn.add(index);
+      try {
+        const page = await pdf.getPage(index + 1);
+        if (cancelled) return;
+        const canvas = pageBoxes[index].firstChild;
+        const first = page.getViewport({ scale: 1 });
+        const scale = (900 * Math.min(window.devicePixelRatio || 1, 2)) / first.width;
+        const view = page.getViewport({ scale });
+        canvas.width = view.width;
+        canvas.height = view.height;
+        await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport: view }).promise;
+      } catch {
+        drawn.delete(index);
+      }
+    };
+    // Draw the pages around the one being read, and let go of far-away ones to save memory
+    const drawAround = (index) => {
+      for (let i = index - 2; i <= index + 5; i += 1) drawPage(i);
+      drawn.forEach((i) => {
+        if (Math.abs(i - index) > 12) {
+          const canvas = pageBoxes[i].firstChild;
+          canvas.width = 0;
+          drawn.delete(i);
+        }
+      });
+    };
+
+    (async () => {
+      try {
+        const [{ PageFlip }, pdfjs, worker] = await Promise.all([
+          import("page-flip"),
+          import("pdfjs-dist"),
+          import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
+        ]);
+        pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+        loading = pdfjs.getDocument({ url: open.url });
+        pdf = await loading.promise;
+        if (cancelled) return;
+        const first = (await pdf.getPage(1)).getViewport({ scale: 1 });
+        const width = 500;
+        const height = Math.round((width * first.height) / first.width);
+
+        for (let i = 0; i < pdf.numPages; i += 1) {
+          const pageBox = document.createElement("div");
+          pageBox.style.background = "#fff";
+          // The first and last pages are the hard covers
+          if (i === 0 || i === pdf.numPages - 1) pageBox.dataset.density = "hard";
+          const canvas = document.createElement("canvas");
+          canvas.style.cssText = "display:block;width:100%;height:100%";
+          pageBox.appendChild(canvas);
+          box.appendChild(pageBox);
+          pageBoxes.push(pageBox);
+        }
+        if (cancelled) return;
+
+        const flip = new PageFlip(box, {
+          width,
+          height,
+          size: "stretch",
+          minWidth: 220,
+          maxWidth: 900,
+          minHeight: Math.round((220 * first.height) / first.width),
+          maxHeight: Math.round((900 * first.height) / first.width),
+          showCover: true,
+          usePortrait: true, // one page at a time on a phone
+          maxShadowOpacity: 0.45,
+          mobileScrollSupport: false,
+          // People who ask their device for less motion get an instant page change
+          flippingTime: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 800,
+        });
+        flip.loadFromHTML(pageBoxes);
+        flip.on("flip", (event) => {
+          setReader((r) => ({ ...r, page: event.data }));
+          drawAround(event.data);
+        });
+        flipRef.current = flip;
+        drawAround(0);
+        setReader({ status: "ready", page: 0, total: pdf.numPages, error: "" });
+      } catch {
+        if (!cancelled) setReader({ status: "failed", page: 0, total: 0, error: "This book could not be shown as pages." });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try {
+        flipRef.current?.destroy();
+      } catch {
+        // the book may not have been built yet
+      }
+      flipRef.current = null;
+      box.innerHTML = "";
+      loading?.destroy();
+    };
+  }, [open?.url]);
 
   return (
     <div>
@@ -178,11 +295,58 @@ export default function Library() {
                   <LoaderCircle className="size-5 animate-spin" /> <span className="text-sm">Opening</span>
                 </div>
               ) : (
-                <iframe
-                  src={`${open.url}#toolbar=1&navpanes=0&zoom=page-width`}
-                  title={open.doc.title}
-                  className="h-[70vh] w-full rounded-3xl border border-line"
-                />
+                <div>
+                  <div className="relative rounded-3xl bg-forest-950 p-3 sm:p-5">
+                    <div ref={bookRef} className="mx-auto h-[62vh] w-full overflow-hidden" />
+                    {reader.status === "loading" && (
+                      <div role="status" className="absolute inset-0 flex items-center justify-center gap-2 text-paper">
+                        <LoaderCircle className="size-5 animate-spin" /> <span className="text-sm">Preparing your book</span>
+                      </div>
+                    )}
+                    {reader.status === "failed" && (
+                      <p
+                        role="alert"
+                        className="absolute inset-x-6 top-1/2 flex -translate-y-1/2 items-start gap-2 rounded-3xl bg-clay-100 px-3.5 py-2.5 text-sm text-clay-700"
+                      >
+                        <CircleAlert className="mt-0.5 size-4 shrink-0" />
+                        {reader.error} You can still open it as a plain PDF below.
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => flipRef.current?.flipPrev("bottom")}
+                        disabled={reader.status !== "ready"}
+                        aria-label="Previous page"
+                        className="inline-flex size-10 items-center justify-center rounded-full border border-line bg-paper transition hover:bg-paper-deep disabled:opacity-40"
+                      >
+                        <ChevronLeft className="size-5" />
+                      </button>
+                      <span className="min-w-28 text-center text-sm text-muted" aria-live="polite">
+                        {reader.status === "ready" ? `Page ${reader.page + 1} of ${reader.total}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => flipRef.current?.flipNext("bottom")}
+                        disabled={reader.status !== "ready"}
+                        aria-label="Next page"
+                        className="inline-flex size-10 items-center justify-center rounded-full border border-line bg-paper transition hover:bg-paper-deep disabled:opacity-40"
+                      >
+                        <ChevronRight className="size-5" />
+                      </button>
+                    </div>
+                    <a
+                      href={open.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-semibold text-forest-800 hover:bg-paper-deep"
+                    >
+                      <ExternalLink className="size-4" /> Open as a plain PDF
+                    </a>
+                  </div>
+                </div>
               )}
             </div>
           </div>
